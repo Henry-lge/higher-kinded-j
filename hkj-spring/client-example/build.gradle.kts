@@ -12,6 +12,7 @@ dependencies {
   // Generates the @HkjHttpClient siblings (UserClientApiHttpExchange / …Client / …Configuration)
   // for UserClientApi in this module.
   annotationProcessor(project(":hkj-spring:client-processor"))
+  testAnnotationProcessor(project(":hkj-spring:client-processor"))
 
   // Testing
   testImplementation(libs.spring.boot.starter.test)

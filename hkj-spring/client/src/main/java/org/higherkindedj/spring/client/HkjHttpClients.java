@@ -89,7 +89,26 @@ public final class HkjHttpClients {
   public static <C> C withRetry(
       C client, Predicate<? super ClientErrorResponse> retryOn, RetryPolicy policy) {
     Objects.requireNonNull(client, "client must not be null");
-    ExchangeRetry retry = ExchangeRetry.of(retryOn, policy);
+    return copy(client, ExchangeRetry.of(retryOn, policy));
+  }
+
+  /**
+   * Prototype: a copy that repeats an error response as {@code retryOn} says of the error it
+   * decodes into.
+   *
+   * @param client a generated client, as injected; must not be null
+   * @param retryOn selects the errors worth repeating; must not be null
+   * @param policy how many attempts, how long between them, and which thrown failures to repeat;
+   *     must not be null
+   * @param <C> the client's type
+   * @return a copy of a generated client, or {@code client} itself when it cannot be copied
+   */
+  public static <C> C withRetry(C client, RetryOn retryOn, RetryPolicy policy) {
+    Objects.requireNonNull(client, "client must not be null");
+    return copy(client, ExchangeRetry.of(retryOn, policy));
+  }
+
+  private static <C> C copy(C client, ExchangeRetry retry) {
     // A proxy reaches the client inside it, whose copy would run without the proxy's advice
     if (client instanceof GeneratedHttpClient<?> generated
         && !Proxy.isProxyClass(client.getClass())) {

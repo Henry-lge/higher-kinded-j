@@ -13,6 +13,7 @@ import org.higherkindedj.hkt.resilience.RetryAfterHint;
 import org.higherkindedj.hkt.resilience.RetryExhaustedException;
 import org.higherkindedj.hkt.resilience.RetryPolicy;
 import org.higherkindedj.hkt.resilience.RetrySignal;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -38,12 +39,18 @@ import org.springframework.web.client.RestClientResponseException;
  */
 public final class ExchangeRetry {
 
-  private static final ExchangeRetry NONE = new ExchangeRetry(_ -> false, RetryPolicy.noRetry());
+  private static final ExchangeRetry NONE =
+      new ExchangeRetry(_ -> false, null, RetryPolicy.noRetry());
 
   private final Predicate<? super ClientErrorResponse> retryOn;
   private final RetryPolicy policy;
+  private final @Nullable RetryOn byError;
 
-  private ExchangeRetry(Predicate<? super ClientErrorResponse> retryOn, RetryPolicy given) {
+  private ExchangeRetry(
+      Predicate<? super ClientErrorResponse> retryOn,
+      @Nullable RetryOn byError,
+      RetryPolicy given) {
+    this.byError = byError;
     this.retryOn = retryOn;
     // A reported interrupt stops the retry, and retryOn alone decides any other error response, so
     // the policy's predicate sees neither
@@ -53,6 +60,7 @@ public final class ExchangeRetry {
                 !Causes.reportsInterrupt(failure)
                     && (failure instanceof SelectedResponse
                         || (!(failure instanceof RestClientResponseException)
+                            && !(failure instanceof RetryOn.Decoded)
                             && given.shouldRetry(failure))));
   }
 
@@ -72,7 +80,49 @@ public final class ExchangeRetry {
   static ExchangeRetry of(Predicate<? super ClientErrorResponse> retryOn, RetryPolicy policy) {
     return new ExchangeRetry(
         Objects.requireNonNull(retryOn, "retryOn must not be null"),
+        null,
         Objects.requireNonNull(policy, "policy must not be null"));
+  }
+
+  /** Prototype: a retry that also reads the error a response decodes into. */
+  static ExchangeRetry of(RetryOn rule, RetryPolicy policy) {
+    Objects.requireNonNull(rule, "retryOn must not be null");
+    return new ExchangeRetry(
+        response -> rule.selects(response, null),
+        rule,
+        Objects.requireNonNull(policy, "policy must not be null"));
+  }
+
+  /**
+   * Prototype: the exchange, repeated as this retry says, for a method whose error responses {@code
+   * decoder} decodes. A retry with a rule over the raw response alone never calls the decoder.
+   *
+   * @param exchange makes the HTTP call; must not be null
+   * @param decoder the method's decoder; must not be null
+   * @param <T> what the exchange returns
+   * @return an exchange that repeats {@code exchange} as this retry says
+   */
+  public <T> Supplier<T> repeating(Supplier<T> exchange, ResponseErrorDecoder<?> decoder) {
+    Objects.requireNonNull(decoder, "decoder must not be null");
+    RetryOn rule = byError;
+    return rule == null
+        ? repeating(exchange)
+        : () -> repeat(() -> attempt(exchange, rule, decoder));
+  }
+
+  private static <T> T attempt(
+      Supplier<T> exchange, RetryOn rule, ResponseErrorDecoder<?> decoder) {
+    try {
+      return exchange.get();
+    } catch (RestClientResponseException e) {
+      ClientErrorResponse response = HkjClientExchange.toErrorResponse(e);
+      RetryOn.Outcome outcome = RetryOn.Outcome.of(decoder, response);
+      RetryOn.@Nullable Outcome kept = rule.keeps() ? outcome : null;
+      if (rule.selects(response, outcome)) {
+        throw new SelectedResponse(e, kept);
+      }
+      throw kept == null ? e : new RetryOn.Decoded(kept, e);
+    }
   }
 
   /**
@@ -87,22 +137,22 @@ public final class ExchangeRetry {
    */
   public <T> Supplier<T> repeating(Supplier<T> exchange) {
     Objects.requireNonNull(exchange, "exchange must not be null");
-    return this == NONE ? exchange : () -> repeat(exchange);
+    return this == NONE ? exchange : () -> repeat(() -> attempt(exchange));
   }
 
   private <T> T repeat(Supplier<T> exchange) {
     try {
-      return Retry.execute(policy, () -> attempt(exchange));
+      return Retry.execute(policy, exchange);
     } catch (RetryExhaustedException e) {
       // The attempts ran out on a selected response, or an interrupt stopped the retry after one
       if (e.getCause() instanceof SelectedResponse selected) {
-        throw selected.response;
+        throw selected.last();
       }
       throw e;
     } catch (SelectedResponse escaped) {
       // The response reports an interrupt, or a listener rethrew the event's failure to stop the
       // retry
-      throw escaped.response;
+      throw escaped.last();
     }
   }
 
@@ -111,7 +161,7 @@ public final class ExchangeRetry {
       return exchange.get();
     } catch (RestClientResponseException e) {
       if (retryOn.test(HkjClientExchange.toErrorResponse(e))) {
-        throw new SelectedResponse(e);
+        throw new SelectedResponse(e, null);
       }
       throw e;
     }
@@ -128,11 +178,18 @@ public final class ExchangeRetry {
     @Serial private static final long serialVersionUID = 1L;
 
     private final RestClientResponseException response;
+    private final transient RetryOn.@Nullable Outcome kept;
 
-    SelectedResponse(RestClientResponseException response) {
+    SelectedResponse(RestClientResponseException response, RetryOn.@Nullable Outcome kept) {
       // Stackless, as a retry throws one each attempt: the cause carries the trace
       super(null, response, false, false);
       this.response = response;
+      this.kept = kept;
+    }
+
+    /** What the client is given once no attempt is left. */
+    RuntimeException last() {
+      return kept == null ? response : new RetryOn.Decoded(kept, response);
     }
 
     @Override

@@ -85,6 +85,8 @@ public final class HkjClientExchange {
       Supplier<ResponseEntity<T>> call, ResponseErrorDecoder<E> decoder) {
     try {
       return Path.right(requireBody(call.get()));
+    } catch (RetryOn.Decoded ex) {
+      return Path.left(ex.error());
     } catch (RestClientResponseException ex) {
       return Path.left(decoded(decoder, ex));
     }
@@ -104,6 +106,8 @@ public final class HkjClientExchange {
     try {
       call.get();
       return Path.right(Unit.INSTANCE);
+    } catch (RetryOn.Decoded ex) {
+      return Path.left(ex.error());
     } catch (RestClientResponseException ex) {
       return Path.left(decoded(decoder, ex));
     }
@@ -135,6 +139,8 @@ public final class HkjClientExchange {
         () -> {
           try {
             return Either.right(requireBody(call.get()));
+          } catch (RetryOn.Decoded ex) {
+            return Either.left(ex.error());
           } catch (RestClientResponseException ex) {
             return Either.left(decoded(decoder, ex));
           } catch (RuntimeException ex) {
@@ -165,6 +171,8 @@ public final class HkjClientExchange {
           try {
             call.get();
             return Either.right(Unit.INSTANCE);
+          } catch (RetryOn.Decoded ex) {
+            return Either.left(ex.error());
           } catch (RestClientResponseException ex) {
             return Either.left(decoded(decoder, ex));
           } catch (RuntimeException ex) {
